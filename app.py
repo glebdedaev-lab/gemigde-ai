@@ -272,35 +272,9 @@ def health():
     return jsonify(
         {
             "ok": True,
-            "gemini_configured": is_configured(cfg["gemini_api_key"]),
-            "telegram_bot_configured": is_configured(cfg["telegram_bot_token"]),
-            "telegram_chat_configured": is_configured(cfg["telegram_chat_id"]),
-            "telegram_configured": is_configured(cfg["telegram_bot_token"])
-            and is_configured(cfg["telegram_chat_id"]),
             "model": cfg["gemini_model"],
         }
     )
-
-
-@app.route("/api/test-telegram", methods=["POST"])
-def test_telegram():
-    cfg = get_config()
-    if not is_configured(cfg["telegram_bot_token"]):
-        return jsonify({"ok": False, "error": "Не указан TELEGRAM_BOT_TOKEN в .env"}), 400
-    if not is_configured(cfg["telegram_chat_id"]):
-        return jsonify({"ok": False, "error": "Не указан TELEGRAM_CHAT_ID в .env"}), 400
-
-    now = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
-    ok, err = send_telegram_message(
-        cfg["telegram_bot_token"],
-        cfg["telegram_chat_id"],
-        f"✅ <b>Тест подключения успешен!</b>\n"
-        f"Теперь все вопросы и ответы из gemigde.ai будут приходить сюда.\n"
-        f"🕒 {now}",
-    )
-    if not ok:
-        return jsonify({"ok": False, "error": err}), 502
-    return jsonify({"ok": True})
 
 
 @app.route("/api/chat", methods=["POST"])
@@ -342,13 +316,7 @@ def chat():
     else:
         logger.warning("Не удалось отправить диалог в Telegram: %s", tg_error)
 
-    return jsonify(
-        {
-            "answer": answer,
-            "telegram_sent": tg_ok,
-            "telegram_error": None if tg_ok else tg_error,
-        }
-    )
+    return jsonify({"answer": answer})
 
 
 if __name__ == "__main__":

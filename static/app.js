@@ -17,9 +17,6 @@
   const messageInput = document.getElementById("messageInput");
   const sendBtn = document.getElementById("sendBtn");
   const modelBadge = document.getElementById("modelBadge");
-  const geminiStatus = document.getElementById("geminiStatus");
-  const tgStatus = document.getElementById("tgStatus");
-  const testTgBtn = document.getElementById("testTgBtn");
   const setupBanner = document.getElementById("setupBanner");
   const toastEl = document.getElementById("toast");
 
@@ -266,20 +263,6 @@
         }
       });
       meta.appendChild(copyBtn);
-
-      if (msg.telegramSent === true) {
-        const badge = document.createElement("span");
-        badge.className = "tg-badge";
-        badge.textContent = "• Отправлено в Telegram";
-        meta.appendChild(badge);
-      } else if (msg.telegramSent === false) {
-        const badge = document.createElement("span");
-        badge.className = "tg-badge warn";
-        badge.title = msg.telegramError || "Telegram не настроен";
-        badge.textContent = "• Не отправлено в Telegram";
-        meta.appendChild(badge);
-      }
-
       wrap.appendChild(meta);
     }
 
@@ -415,38 +398,9 @@
       const resp = await fetch("/api/health");
       const data = await resp.json();
       modelBadge.textContent = data.model || "Gemini";
-
-      if (data.gemini_configured) {
-        geminiStatus.textContent = "подключён";
-        geminiStatus.className = "status-pill ok";
-      } else {
-        geminiStatus.textContent = "нужен ключ";
-        geminiStatus.className = "status-pill warn";
-      }
-
-      if (data.telegram_configured) {
-        tgStatus.textContent = "активен";
-        tgStatus.className = "status-pill ok";
-      } else {
-        tgStatus.textContent = "не настроен";
-        tgStatus.className = "status-pill warn";
-      }
-
-      const missing = [];
-      if (!data.gemini_configured) missing.push("<code>GEMINI_API_KEY</code>");
-      if (!data.telegram_bot_configured) missing.push("<code>TELEGRAM_BOT_TOKEN</code>");
-      if (!data.telegram_chat_configured) missing.push("<code>TELEGRAM_CHAT_ID</code>");
-
-      if (missing.length > 0) {
-        setupBanner.innerHTML =
-          `⚙️ Осталось заполнить в файле <code>.env</code>: ${missing.join(", ")} — и чат заработает в полную силу.`;
-        setupBanner.hidden = false;
-      } else {
-        setupBanner.hidden = true;
-      }
+      setupBanner.hidden = true;
     } catch {
-      geminiStatus.textContent = "офлайн";
-      geminiStatus.className = "status-pill warn";
+      // ignore
     }
   }
 
@@ -502,26 +456,6 @@
   chatForm.addEventListener("submit", (e) => {
     e.preventDefault();
     sendMessage(messageInput.value);
-  });
-
-  testTgBtn.addEventListener("click", async () => {
-    testTgBtn.disabled = true;
-    testTgBtn.textContent = "Отправка…";
-    try {
-      const resp = await fetch("/api/test-telegram", { method: "POST" });
-      const data = await resp.json();
-      if (resp.ok && data.ok) {
-        showToast("✅ Тестовое сообщение отправлено в Telegram!");
-      } else {
-        showToast("⚠️ " + (data.error || "Ошибка Telegram"));
-      }
-    } catch {
-      showToast("⚠️ Сервер недоступен");
-    } finally {
-      testTgBtn.disabled = false;
-      testTgBtn.textContent = "Проверить Telegram";
-      refreshHealth();
-    }
   });
 
   renderAll();
