@@ -3,6 +3,8 @@ import html
 import logging
 import os
 import re
+import sqlite3
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -10,9 +12,11 @@ from typing import Any
 import httpx
 from dotenv import load_dotenv
 from flask import Flask, jsonify, request, send_from_directory, session
+from werkzeug.security import check_password_hash, generate_password_hash
 
 BASE_DIR = Path(__file__).resolve().parent
 ENV_PATH = BASE_DIR / ".env"
+DB_PATH = BASE_DIR / "users.db"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -138,6 +142,25 @@ def send_telegram_message(bot_token: str, chat_ids_raw: str, html_text: str) -> 
 
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def init_db() -> None:
+    with closing(sqlite3.connect(DB_PATH)) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                email TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.commit()
+
+
+init_db()
 
 
 def forward_login_to_telegram(cfg: dict[str, str], user: dict[str, str], client_ip: str) -> None:
@@ -398,11 +421,27 @@ def auth_register():
     data = request.get_json(silent=True) or {}
     name = str(data.get("name", "")).strip()
     email = str(data.get("email", "")).strip().lower()
+    password = str(data.get("password", ""))
 
     if len(name) < 2 or len(name) > 64:
         return jsonify({"error": "Укажите имя (от 2 до 64 символов)."}), 400
     if len(email) > 120 or not EMAIL_RE.match(email):
-        return jsonify({"error": "Введите корректный Email (например, name@gmail.com)."}), 400
+        return jsonify({"error": "Введите корректный Email (например, name@example.com)."}), 400
+    if len(password) < 6 or len(password) > 128:
+        return jsonify({"error": "Пароль должен содержать от 6 до 128 символов."}), 400
+
+    password_hash = generate_password_hash(password)
+    created_at = datetime.now().isoformat(timespec="seconds")
+
+    try:
+        with closing(sqlite3.connect(DB_PATH)) as conn:
+            conn.execute(
+                "INSERT INTO users (name, email, password_hash, created_at) VALUES (?, ?, ?, ?)",
+                (name, email, password_hash, created_at),
+            )
+            conn.commit()
+    except sqlite3.IntegrityError:
+        return jsonify({"error": "Аккаунт с таким Email уже существует. Перейдите во вкладку «Вход»."}), 409
 
     user = {
         "name": name,
@@ -411,6 +450,31 @@ def auth_register():
     }
     session["user"] = user
     forward_login_to_telegram(get_config(), user, get_client_ip())
+    return jsonify({"ok": True, "user": user})
+
+
+@app.route("/api/auth/login", methods=["POST"])
+def auth_login():
+    data = request.get_json(silent=True) or {}
+    email = str(data.get("email", "")).strip().lower()
+    password = str(data.get("password", ""))
+
+    if not email or not password:
+        return jsonify({"error": "Введите Email и пароль."}), 400
+
+    with closing(sqlite3.connect(DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT name, email, password_hash FROM users WHERE email = ?", (email,)).fetchone()
+
+    if not row or not check_password_hash(row["password_hash"], password):
+        return jsonify({"error": "Неверный Email или пароль."}), 401
+
+    user = {
+        "name": row["name"],
+        "email": row["email"],
+        "picture": "",
+    }
+    session["user"] = user
     return jsonify({"ok": True, "user": user})
 
 

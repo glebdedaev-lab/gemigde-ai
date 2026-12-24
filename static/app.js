@@ -22,9 +22,14 @@
   const toastEl = document.getElementById("toast");
 
   const authGate = document.getElementById("authGate");
+  const authSubtitle = document.getElementById("authSubtitle");
+  const tabRegister = document.getElementById("tabRegister");
+  const tabLogin = document.getElementById("tabLogin");
   const registerForm = document.getElementById("registerForm");
+  const regNameField = document.getElementById("regNameField");
   const regNameInput = document.getElementById("regNameInput");
   const regEmailInput = document.getElementById("regEmailInput");
+  const regPasswordInput = document.getElementById("regPasswordInput");
   const regSubmitBtn = document.getElementById("regSubmitBtn");
   const googleDivider = document.getElementById("googleDivider");
   const googleSignInBtn = document.getElementById("googleSignInBtn");
@@ -572,29 +577,58 @@
     }
   }
 
+  let authMode = "register";
+
+  function setAuthMode(mode) {
+    authMode = mode;
+    showAuthError("");
+    const isReg = mode === "register";
+    tabRegister.classList.toggle("active", isReg);
+    tabLogin.classList.toggle("active", !isReg);
+    tabRegister.setAttribute("aria-selected", String(isReg));
+    tabLogin.setAttribute("aria-selected", String(!isReg));
+    regNameField.hidden = !isReg;
+    regNameInput.required = isReg;
+    regPasswordInput.autocomplete = isReg ? "new-password" : "current-password";
+    authSubtitle.textContent = isReg
+      ? "Создайте аккаунт gemigde.ai, чтобы начать общение с ИИ."
+      : "Войдите в свой аккаунт gemigde.ai.";
+    regSubmitBtn.textContent = isReg ? "Создать аккаунт" : "Войти";
+  }
+
+  tabRegister.addEventListener("click", () => setAuthMode("register"));
+  tabLogin.addEventListener("click", () => setAuthMode("login"));
+
   registerForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     showAuthError("");
+    const isReg = authMode === "register";
     const name = regNameInput.value.trim();
     const email = regEmailInput.value.trim();
-    if (!name || !email) {
-      showAuthError("Пожалуйста, заполните имя и Email.");
+    const password = regPasswordInput.value;
+
+    if ((isReg && !name) || !email || !password) {
+      showAuthError("Пожалуйста, заполните все поля.");
       return;
     }
+
     regSubmitBtn.disabled = true;
-    regSubmitBtn.textContent = "Вход…";
+    regSubmitBtn.textContent = isReg ? "Создание…" : "Вход…";
     try {
-      const resp = await fetch("/api/auth/register", {
+      const endpoint = isReg ? "/api/auth/register" : "/api/auth/login";
+      const payload = isReg ? { name, email, password } : { email, password };
+      const resp = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, email }),
+        body: JSON.stringify(payload),
       });
       const data = await resp.json();
       if (!resp.ok || !data.ok) {
-        showAuthError(data.error || "Не удалось завершить регистрацию.");
+        showAuthError(data.error || "Ошибка авторизации.");
         return;
       }
       currentUser = data.user;
+      regPasswordInput.value = "";
       updateAuthUI();
       showToast("Добро пожаловать, " + currentUser.name + "!");
       messageInput.focus();
@@ -602,7 +636,7 @@
       showAuthError("Ошибка соединения с сервером. Попробуйте ещё раз.");
     } finally {
       regSubmitBtn.disabled = false;
-      regSubmitBtn.textContent = "Продолжить";
+      regSubmitBtn.textContent = isReg ? "Создать аккаунт" : "Войти";
     }
   });
 

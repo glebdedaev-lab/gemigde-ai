@@ -14,10 +14,15 @@
     <div class="auth-card">
       <div class="welcome-logo">✦</div>
       <h2>Добро пожаловать в gemigde.ai</h2>
-      <p>Укажите имя и почту, чтобы начать общение с ИИ.</p>
+      <p id="authSubtitle">Создайте аккаунт gemigde.ai, чтобы начать общение с ИИ.</p>
+
+      <div class="auth-tabs" role="tablist">
+        <button id="tabRegister" class="auth-tab active" type="button" role="tab" aria-selected="true">Регистрация</button>
+        <button id="tabLogin" class="auth-tab" type="button" role="tab" aria-selected="false">Вход</button>
+      </div>
 
       <form id="registerForm" class="auth-form">
-        <div class="auth-field">
+        <div id="regNameField" class="auth-field">
           <label for="regNameInput">Ваше имя</label>
           <input
             id="regNameInput"
@@ -36,13 +41,26 @@
             class="auth-input"
             type="email"
             maxlength="120"
-            placeholder="name@gmail.com"
+            placeholder="name@example.com"
             autocomplete="email"
             required
           />
         </div>
+        <div class="auth-field">
+          <label for="regPasswordInput">Пароль</label>
+          <input
+            id="regPasswordInput"
+            class="auth-input"
+            type="password"
+            minlength="6"
+            maxlength="128"
+            placeholder="Минимум 6 символов"
+            autocomplete="new-password"
+            required
+          />
+        </div>
         <button id="regSubmitBtn" class="auth-submit-btn" type="submit">
-          Продолжить
+          Создать аккаунт
         </button>
       </form>
 
