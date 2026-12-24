@@ -6,8 +6,20 @@
   <title>gemigde.ai</title>
   <link rel="icon" type="image/png" href="/static/avatar.png" />
   <link rel="stylesheet" href="/static/style.css" />
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
+  <!-- Экран входа через Google -->
+  <div id="authGate" class="auth-gate" hidden>
+    <div class="auth-card">
+      <div class="welcome-logo">✦</div>
+      <h2>Добро пожаловать в gemigde.ai</h2>
+      <p>Войдите через аккаунт Google, чтобы начать общение с ИИ.</p>
+      <div id="googleSignInBtn" class="google-btn-slot"></div>
+      <div id="authError" class="auth-error" hidden></div>
+    </div>
+  </div>
+
   <div class="app-shell">
     <!-- Мобильный оверлей для боковой панели -->
     <div id="sidebarOverlay" class="sidebar-overlay" hidden></div>
@@ -27,7 +39,7 @@
           <span>＋</span> Новый чат
         </button>
 
-        <div class="user-box">
+        <div id="userBox" class="user-box">
           <label for="userNameInput" class="field-label">Ваше имя (необязательно)</label>
           <input
             id="userNameInput"
@@ -45,6 +57,16 @@
         <div id="chatList" class="chat-list"></div>
       </div>
 
+      <div id="userProfileFooter" class="sidebar-footer" hidden>
+        <div class="profile-card">
+          <img id="profileAvatar" class="profile-avatar" src="" alt="" hidden />
+          <div class="profile-info">
+            <div id="profileName" class="profile-name"></div>
+            <div id="profileEmail" class="profile-email"></div>
+          </div>
+          <button id="logoutBtn" class="btn-logout" type="button" title="Выйти">Выйти</button>
+        </div>
+      </div>
     </aside>
 
     <!-- Основная область чата -->

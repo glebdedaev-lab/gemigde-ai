@@ -16,5 +16,7 @@ services:
         sync: false
       - key: TELEGRAM_CHAT_ID
         sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
       - key: SYSTEM_PROMPT
         value: Ты — дружелюбный и умный ИИ-ассистент gemigde.ai. Отвечай понятно, по делу и на языке собеседника.

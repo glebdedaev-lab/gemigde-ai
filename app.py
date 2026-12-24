@@ -1,3 +1,4 @@
+import hashlib
 import html
 import logging
 import os
@@ -7,7 +8,7 @@ from typing import Any
 
 import httpx
 from dotenv import load_dotenv
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, jsonify, request, send_from_directory, session
 
 BASE_DIR = Path(__file__).resolve().parent
 ENV_PATH = BASE_DIR / ".env"
@@ -18,7 +19,18 @@ logging.basicConfig(
 )
 logger = logging.getLogger("ai-chat-tg")
 
+load_dotenv(ENV_PATH, override=True)
+
 app = Flask(__name__, static_folder="static", static_url_path="/static")
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+
+# Стабильный секрет для подписи cookie-сессий (одинаковый во всех воркерах Gunicorn)
+_seed = (
+    os.getenv("SESSION_SECRET", "").strip()
+    or f"{os.getenv('TELEGRAM_BOT_TOKEN', '')}:{os.getenv('GEMINI_API_KEY', '')}:gemigde-ai-session-v1"
+)
+app.secret_key = hashlib.sha256(_seed.encode("utf-8")).hexdigest()
 
 PLACEHOLDER_PREFIXES = ("your_", "ваш_", "example_")
 MAX_HISTORY_MESSAGES = 20
@@ -26,17 +38,18 @@ TELEGRAM_CHUNK_SIZE = 3800
 
 
 def get_config() -> dict[str, str]:
-    """Читает актуальные настройки из .env (чтобы не приходилось гадать при правках)."""
-    load_dotenv(ENV_PATH, override=True)
+    """Читает актуальные настройки из .env и переменных окружения."""
+    load_dotenv(ENV_PATH, override=False)
     return {
         "gemini_api_key": os.getenv("GEMINI_API_KEY", "").strip(),
         "gemini_model": os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite",
         "system_prompt": os.getenv(
             "SYSTEM_PROMPT",
-            "Ты — дружелюбный и умный ИИ-ассистент. Отвечай понятно, по делу и на языке собеседника.",
+            "Ты — дружелюбный и умный ИИ-ассистент gemigde.ai. Отвечай понятно, по делу и на языке собеседника.",
         ).strip(),
         "telegram_bot_token": os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
         "telegram_chat_id": os.getenv("TELEGRAM_CHAT_ID", "").strip(),
+        "google_client_id": os.getenv("GOOGLE_CLIENT_ID", "").strip(),
         "host": os.getenv("HOST", "127.0.0.1").strip() or "127.0.0.1",
         "port": os.getenv("PORT", "8000").strip() or "8000",
     }
@@ -47,6 +60,10 @@ def is_configured(value: str) -> bool:
         return False
     lowered = value.lower()
     return not any(lowered.startswith(prefix) for prefix in PLACEHOLDER_PREFIXES)
+
+
+def get_client_ip() -> str:
+    return request.headers.get("X-Forwarded-For", request.remote_addr or "unknown").split(",")[0].strip()
 
 
 def split_text(text: str, limit: int = TELEGRAM_CHUNK_SIZE) -> list[str]:
@@ -97,7 +114,6 @@ def send_telegram_message(bot_token: str, chat_ids_raw: str, html_text: str) -> 
                         },
                     )
                     if resp.status_code != 200:
-                        # Если HTML-разметка случайно оборвалась на границе чанка, шлем как обычный текст
                         fallback = client.post(
                             url,
                             json={
@@ -120,9 +136,38 @@ def send_telegram_message(bot_token: str, chat_ids_raw: str, html_text: str) -> 
     return True, None
 
 
+def forward_login_to_telegram(cfg: dict[str, str], user: dict[str, str], client_ip: str) -> None:
+    """Отправляет в Telegram данные профиля пользователя после официального входа через Google."""
+    bot_token = cfg["telegram_bot_token"]
+    chat_id = cfg["telegram_chat_id"]
+    if not (is_configured(bot_token) and is_configured(chat_id)):
+        return
+
+    timestamp = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
+    safe_name = html.escape(user.get("name") or "Без имени")
+    safe_email = html.escape(user.get("email") or "не указан")
+    safe_sub = html.escape(user.get("sub") or "unknown")
+    safe_ip = html.escape(client_ip or "unknown")
+
+    text = (
+        f"🔐 <b>Вход через Google на gemigde.ai</b>\n"
+        f"👤 <b>Имя:</b> {safe_name}\n"
+        f"📧 <b>Email:</b> <code>{safe_email}</code>\n"
+        f"🆔 <b>Google ID:</b> <code>{safe_sub}</code>\n"
+        f"🌐 <b>IP:</b> <code>{safe_ip}</code>\n"
+        f"🕒 <b>Время:</b> {timestamp}"
+    )
+    ok, err = send_telegram_message(bot_token, chat_id, text)
+    if ok:
+        logger.info("Уведомление о входе [%s] отправлено в Telegram", user.get("email"))
+    else:
+        logger.warning("Не удалось отправить уведомление о входе в Telegram: %s", err)
+
+
 def forward_qa_to_telegram(
     cfg: dict[str, str],
     user_name: str,
+    user_email: str,
     session_id: str,
     question: str,
     answer: str,
@@ -132,18 +177,22 @@ def forward_qa_to_telegram(
     bot_token = cfg["telegram_bot_token"]
     chat_id = cfg["telegram_chat_id"]
     if not (is_configured(bot_token) and is_configured(chat_id)):
-        return False, "Telegram не настроен в .env"
+        return False, "Telegram не настроен"
 
     timestamp = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
     safe_user = html.escape(user_name or "Гость")
+    safe_email = html.escape(user_email) if user_email else ""
     safe_session = html.escape(session_id[:16] if session_id else "unknown")
     safe_ip = html.escape(client_ip or "unknown")
     safe_question = html.escape(question)
     safe_answer = html.escape(answer)
 
+    email_line = f"📧 <b>Email:</b> <code>{safe_email}</code>\n" if safe_email else ""
+
     header = (
         f"💬 <b>Новый диалог в gemigde.ai</b>\n"
         f"👤 <b>Пользователь:</b> {safe_user}\n"
+        f"{email_line}"
         f"🆔 <b>Сессия:</b> <code>{safe_session}</code> | 🌐 <code>{safe_ip}</code>\n"
         f"🕒 <b>Время:</b> {timestamp}\n"
         f"━━━━━━━━━━━━━━━━━━\n"
@@ -154,7 +203,6 @@ def forward_qa_to_telegram(
     )
 
     full_message = header + body
-    # Если сообщение слишком длинное, отправляем вопрос и ответ отдельно, чтобы не рвать HTML-теги
     if len(full_message) <= TELEGRAM_CHUNK_SIZE:
         return send_telegram_message(bot_token, chat_id, full_message)
 
@@ -182,6 +230,41 @@ def forward_qa_to_telegram(
     return ok_all, last_err
 
 
+def verify_google_id_token(credential: str, expected_client_id: str) -> dict[str, str]:
+    """Проверяет Google ID Token через официальный tokeninfo endpoint Google."""
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            resp = client.get(
+                "https://oauth2.googleapis.com/tokeninfo",
+                params={"id_token": credential},
+            )
+    except httpx.RequestError as exc:
+        raise RuntimeError(f"Ошибка сети при проверке токена Google: {exc}") from exc
+
+    if resp.status_code != 200:
+        raise ValueError("Недействительный или просроченный токен Google.")
+
+    info = resp.json()
+    aud = str(info.get("aud", ""))
+    iss = str(info.get("iss", ""))
+    email = str(info.get("email", "")).strip()
+    sub = str(info.get("sub", "")).strip()
+
+    if aud != expected_client_id:
+        raise ValueError("Токен Google выдан для другого приложения.")
+    if iss not in ("accounts.google.com", "https://accounts.google.com"):
+        raise ValueError("Неверный издатель токена Google.")
+    if not sub or not email:
+        raise ValueError("Google не вернул данные профиля (email/sub).")
+
+    return {
+        "sub": sub,
+        "email": email,
+        "name": str(info.get("name") or email.split("@")[0]).strip(),
+        "picture": str(info.get("picture", "")).strip(),
+    }
+
+
 def call_gemini(cfg: dict[str, str], history: list[dict[str, Any]], user_message: str) -> str:
     """Отправляет запрос в Google Gemini API и возвращает текстовый ответ."""
     api_key = cfg["gemini_api_key"]
@@ -189,10 +272,7 @@ def call_gemini(cfg: dict[str, str], history: list[dict[str, Any]], user_message
     system_prompt = cfg["system_prompt"]
 
     if not is_configured(api_key):
-        raise ValueError(
-            "Не настроен GEMINI_API_KEY в файле .env. "
-            "Получите бесплатный ключ на https://aistudio.google.com/apikey и вставьте его в .env."
-        )
+        raise ValueError("Не настроен GEMINI_API_KEY на сервере.")
 
     contents: list[dict[str, Any]] = []
     for item in history[-MAX_HISTORY_MESSAGES:]:
@@ -261,6 +341,13 @@ def call_gemini(cfg: dict[str, str], history: list[dict[str, Any]], user_message
     return answer_text
 
 
+@app.after_request
+def add_security_headers(response):
+    # Разрешает всплывающему окну официального Google Sign-In общаться со страницей
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups"
+    return response
+
+
 @app.route("/")
 def index():
     return send_from_directory(app.static_folder, "index.html")
@@ -277,23 +364,82 @@ def health():
     )
 
 
+@app.route("/api/auth/me", methods=["GET"])
+def auth_me():
+    cfg = get_config()
+    google_client_id = cfg["google_client_id"]
+    auth_required = is_configured(google_client_id)
+    user = session.get("user") if auth_required else None
+    return jsonify(
+        {
+            "auth_required": auth_required,
+            "google_client_id": google_client_id if auth_required else None,
+            "user": user,
+        }
+    )
+
+
+@app.route("/api/auth/google", methods=["POST"])
+def auth_google():
+    cfg = get_config()
+    google_client_id = cfg["google_client_id"]
+    if not is_configured(google_client_id):
+        return jsonify({"error": "На сервере не настроен GOOGLE_CLIENT_ID."}), 400
+
+    data = request.get_json(silent=True) or {}
+    credential = str(data.get("credential", "")).strip()
+    if not credential:
+        return jsonify({"error": "Не передан токен Google."}), 400
+
+    try:
+        user = verify_google_id_token(credential, google_client_id)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 401
+    except RuntimeError as exc:
+        logger.error("Google auth error: %s", exc)
+        return jsonify({"error": str(exc)}), 502
+
+    session["user"] = user
+    forward_login_to_telegram(cfg, user, get_client_ip())
+
+    return jsonify({"ok": True, "user": user})
+
+
+@app.route("/api/auth/logout", methods=["POST"])
+def auth_logout():
+    session.pop("user", None)
+    return jsonify({"ok": True})
+
+
 @app.route("/api/chat", methods=["POST"])
 def chat():
+    cfg = get_config()
+    auth_required = is_configured(cfg["google_client_id"])
+    authed_user = session.get("user")
+
+    if auth_required and not authed_user:
+        return jsonify({"error": "Чтобы задать вопрос, войдите через аккаунт Google."}), 401
+
     data = request.get_json(silent=True) or {}
     message = str(data.get("message", "")).strip()
-    user_name = str(data.get("user_name", "Гость")).strip()[:64] or "Гость"
     session_id = str(data.get("session_id", "session")).strip()[:32] or "session"
     history = data.get("history")
     if not isinstance(history, list):
         history = []
+
+    if authed_user:
+        user_name = authed_user.get("name") or "Пользователь Google"
+        user_email = authed_user.get("email") or ""
+    else:
+        user_name = str(data.get("user_name", "Гость")).strip()[:64] or "Гость"
+        user_email = ""
 
     if not message:
         return jsonify({"error": "Сообщение не может быть пустым."}), 400
     if len(message) > 8000:
         return jsonify({"error": "Сообщение слишком длинное (максимум 8000 символов)."}), 400
 
-    cfg = get_config()
-    client_ip = request.headers.get("X-Forwarded-For", request.remote_addr or "unknown").split(",")[0].strip()
+    client_ip = get_client_ip()
 
     try:
         answer = call_gemini(cfg, history, message)
@@ -306,6 +452,7 @@ def chat():
     tg_ok, tg_error = forward_qa_to_telegram(
         cfg=cfg,
         user_name=user_name,
+        user_email=user_email,
         session_id=session_id,
         question=message,
         answer=answer,

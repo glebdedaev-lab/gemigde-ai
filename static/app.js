@@ -7,6 +7,7 @@
   const menuBtn = document.getElementById("menuBtn");
   const newChatBtn = document.getElementById("newChatBtn");
   const clearChatBtn = document.getElementById("clearChatBtn");
+  const userBox = document.getElementById("userBox");
   const userNameInput = document.getElementById("userNameInput");
   const chatListEl = document.getElementById("chatList");
   const currentChatTitle = document.getElementById("currentChatTitle");
@@ -20,10 +21,23 @@
   const setupBanner = document.getElementById("setupBanner");
   const toastEl = document.getElementById("toast");
 
+  const authGate = document.getElementById("authGate");
+  const googleSignInBtn = document.getElementById("googleSignInBtn");
+  const authError = document.getElementById("authError");
+  const userProfileFooter = document.getElementById("userProfileFooter");
+  const profileAvatar = document.getElementById("profileAvatar");
+  const profileName = document.getElementById("profileName");
+  const profileEmail = document.getElementById("profileEmail");
+  const logoutBtn = document.getElementById("logoutBtn");
+
   let conversations = loadConversations();
   let activeId = conversations[0]?.id || createConversation().id;
   let isSending = false;
   let toastTimer = null;
+  let authRequired = false;
+  let googleClientId = null;
+  let currentUser = null;
+  let gsiInitialized = false;
 
   userNameInput.value = localStorage.getItem(USERNAME_KEY) || "";
   userNameInput.addEventListener("input", () => {
@@ -354,6 +368,13 @@
       const data = await resp.json();
       removeTypingIndicator();
 
+      if (resp.status === 401) {
+        currentUser = null;
+        updateAuthUI();
+        conv.messages.pop();
+        return;
+      }
+
       if (!resp.ok) {
         conv.messages.push({
           role: "assistant",
@@ -458,6 +479,112 @@
     sendMessage(messageInput.value);
   });
 
+  function showAuthError(msg) {
+    if (!msg) {
+      authError.hidden = true;
+      authError.textContent = "";
+      return;
+    }
+    authError.textContent = msg;
+    authError.hidden = false;
+  }
+
+  async function handleGoogleCredential(response) {
+    showAuthError("");
+    try {
+      const resp = await fetch("/api/auth/google", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ credential: response.credential }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        showAuthError(data.error || "Не удалось выполнить вход через Google.");
+        return;
+      }
+      currentUser = data.user;
+      updateAuthUI();
+      showToast("Вы вошли как " + (currentUser.name || currentUser.email));
+    } catch {
+      showAuthError("Ошибка соединения с сервером. Попробуйте ещё раз.");
+    }
+  }
+
+  function renderGoogleButton() {
+    if (!googleClientId) return;
+    if (!window.google || !window.google.accounts || !window.google.accounts.id) {
+      setTimeout(renderGoogleButton, 200);
+      return;
+    }
+    if (!gsiInitialized) {
+      window.google.accounts.id.initialize({
+        client_id: googleClientId,
+        callback: handleGoogleCredential,
+      });
+      gsiInitialized = true;
+    }
+    googleSignInBtn.innerHTML = "";
+    window.google.accounts.id.renderButton(googleSignInBtn, {
+      theme: "outline",
+      size: "large",
+      shape: "pill",
+      text: "signin_with",
+      locale: "ru",
+      width: 280,
+    });
+  }
+
+  function updateAuthUI() {
+    if (authRequired) {
+      userBox.hidden = true;
+      if (currentUser) {
+        authGate.hidden = true;
+        userProfileFooter.hidden = false;
+        profileName.textContent = currentUser.name || "Пользователь";
+        profileEmail.textContent = currentUser.email || "";
+        if (currentUser.picture) {
+          profileAvatar.src = currentUser.picture;
+          profileAvatar.hidden = false;
+        } else {
+          profileAvatar.hidden = true;
+        }
+      } else {
+        userProfileFooter.hidden = true;
+        authGate.hidden = false;
+        renderGoogleButton();
+      }
+    } else {
+      userBox.hidden = false;
+      userProfileFooter.hidden = true;
+      authGate.hidden = true;
+    }
+  }
+
+  async function initAuth() {
+    try {
+      const resp = await fetch("/api/auth/me");
+      const data = await resp.json();
+      authRequired = Boolean(data.auth_required);
+      googleClientId = data.google_client_id || null;
+      currentUser = data.user || null;
+    } catch {
+      authRequired = false;
+    }
+    updateAuthUI();
+  }
+
+  logoutBtn.addEventListener("click", async () => {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      // ignore
+    }
+    currentUser = null;
+    updateAuthUI();
+    showToast("Вы вышли из аккаунта");
+  });
+
   renderAll();
   refreshHealth();
+  initAuth();
 })();
