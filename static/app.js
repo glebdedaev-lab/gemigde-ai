@@ -1,0 +1,529 @@
+(() => {
+  const STORAGE_KEY = "ai_chat_tg_conversations_v1";
+  const USERNAME_KEY = "ai_chat_tg_username_v1";
+
+  const sidebar = document.getElementById("sidebar");
+  const sidebarOverlay = document.getElementById("sidebarOverlay");
+  const menuBtn = document.getElementById("menuBtn");
+  const newChatBtn = document.getElementById("newChatBtn");
+  const clearChatBtn = document.getElementById("clearChatBtn");
+  const userNameInput = document.getElementById("userNameInput");
+  const chatListEl = document.getElementById("chatList");
+  const currentChatTitle = document.getElementById("currentChatTitle");
+  const messagesContainer = document.getElementById("messagesContainer");
+  const welcomeScreen = document.getElementById("welcomeScreen");
+  const messagesList = document.getElementById("messagesList");
+  const chatForm = document.getElementById("chatForm");
+  const messageInput = document.getElementById("messageInput");
+  const sendBtn = document.getElementById("sendBtn");
+  const modelBadge = document.getElementById("modelBadge");
+  const geminiStatus = document.getElementById("geminiStatus");
+  const tgStatus = document.getElementById("tgStatus");
+  const testTgBtn = document.getElementById("testTgBtn");
+  const setupBanner = document.getElementById("setupBanner");
+  const toastEl = document.getElementById("toast");
+
+  let conversations = loadConversations();
+  let activeId = conversations[0]?.id || createConversation().id;
+  let isSending = false;
+  let toastTimer = null;
+
+  userNameInput.value = localStorage.getItem(USERNAME_KEY) || "";
+  userNameInput.addEventListener("input", () => {
+    localStorage.setItem(USERNAME_KEY, userNameInput.value.trim());
+  });
+
+  function generateId() {
+    return "s_" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+  }
+
+  function loadConversations() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveConversations() {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(conversations));
+  }
+
+  function createConversation() {
+    const conv = {
+      id: generateId(),
+      title: "Новый чат",
+      messages: [],
+      createdAt: Date.now(),
+    };
+    conversations.unshift(conv);
+    saveConversations();
+    return conv;
+  }
+
+  function getActiveConversation() {
+    let conv = conversations.find((c) => c.id === activeId);
+    if (!conv) {
+      conv = createConversation();
+      activeId = conv.id;
+    }
+    return conv;
+  }
+
+  function showToast(text) {
+    toastEl.textContent = text;
+    toastEl.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toastEl.hidden = true;
+    }, 3200);
+  }
+
+  function escapeHtml(str) {
+    return str
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function formatInline(raw) {
+    let text = escapeHtml(raw);
+    text = text.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+    text = text.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    text = text.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+    return text;
+  }
+
+  function renderMarkdown(rawText) {
+    const codeBlocks = [];
+    const text = rawText.replace(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+      const idx = codeBlocks.length;
+      codeBlocks.push({ lang: lang || "code", code: code.replace(/\n$/, "") });
+      return `\n@@CODEBLOCK_${idx}@@\n`;
+    });
+
+    const lines = text.split("\n");
+    let html = "";
+    let inUl = false;
+    let inOl = false;
+
+    const closeLists = () => {
+      if (inUl) { html += "</ul>"; inUl = false; }
+      if (inOl) { html += "</ol>"; inOl = false; }
+    };
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (/^@@CODEBLOCK_\d+@@$/.test(trimmed)) {
+        closeLists();
+        html += trimmed;
+        continue;
+      }
+      if (/^###\s+/.test(trimmed)) {
+        closeLists();
+        html += `<h3>${formatInline(trimmed.replace(/^###\s+/, ""))}</h3>`;
+      } else if (/^##\s+/.test(trimmed)) {
+        closeLists();
+        html += `<h2>${formatInline(trimmed.replace(/^##\s+/, ""))}</h2>`;
+      } else if (/^#\s+/.test(trimmed)) {
+        closeLists();
+        html += `<h1>${formatInline(trimmed.replace(/^#\s+/, ""))}</h1>`;
+      } else if (/^[-*•]\s+/.test(trimmed)) {
+        if (inOl) { html += "</ol>"; inOl = false; }
+        if (!inUl) { html += "<ul>"; inUl = true; }
+        html += `<li>${formatInline(trimmed.replace(/^[-*•]\s+/, ""))}</li>`;
+      } else if (/^\d+\.\s+/.test(trimmed)) {
+        if (inUl) { html += "</ul>"; inUl = false; }
+        if (!inOl) { html += "<ol>"; inOl = true; }
+        html += `<li>${formatInline(trimmed.replace(/^\d+\.\s+/, ""))}</li>`;
+      } else if (trimmed === "") {
+        closeLists();
+      } else {
+        closeLists();
+        html += `<p>${formatInline(line)}</p>`;
+      }
+    }
+    closeLists();
+
+    html = html.replace(/@@CODEBLOCK_(\d+)@@/g, (_, idxStr) => {
+      const block = codeBlocks[Number(idxStr)];
+      const safeLang = escapeHtml(block.lang);
+      const safeCode = escapeHtml(block.code);
+      return `
+        <div class="code-block-wrap">
+          <div class="code-block-header">
+            <span>${safeLang}</span>
+            <button type="button" class="code-copy-btn" data-copy-idx="${idxStr}">Копировать</button>
+          </div>
+          <pre><code>${safeCode}</code></pre>
+        </div>
+      `;
+    });
+
+    return { html, codeBlocks };
+  }
+
+  function renderSidebar() {
+    chatListEl.innerHTML = "";
+    for (const conv of conversations) {
+      const item = document.createElement("div");
+      item.className = "chat-item" + (conv.id === activeId ? " active" : "");
+
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "chat-item-title";
+      titleSpan.textContent = conv.title;
+      item.appendChild(titleSpan);
+
+      const delBtn = document.createElement("button");
+      delBtn.className = "chat-item-del";
+      delBtn.type = "button";
+      delBtn.title = "Удалить чат";
+      delBtn.textContent = "×";
+      delBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        conversations = conversations.filter((c) => c.id !== conv.id);
+        if (activeId === conv.id) {
+          activeId = conversations[0]?.id || createConversation().id;
+        }
+        saveConversations();
+        renderAll();
+      });
+      item.appendChild(delBtn);
+
+      item.addEventListener("click", () => {
+        activeId = conv.id;
+        closeMobileSidebar();
+        renderAll();
+      });
+
+      chatListEl.appendChild(item);
+    }
+  }
+
+  function createMessageElement(msg) {
+    const row = document.createElement("div");
+    row.className = `msg-row ${msg.role}` + (msg.isError ? " error" : "");
+
+    if (msg.role === "assistant") {
+      const avatar = document.createElement("div");
+      avatar.className = "msg-avatar";
+      avatar.textContent = "✦";
+      row.appendChild(avatar);
+    }
+
+    const wrap = document.createElement("div");
+    wrap.style.maxWidth = "100%";
+    wrap.style.minWidth = "0";
+    if (msg.role === "assistant") {
+      wrap.style.flex = "1";
+    }
+
+    const bubble = document.createElement("div");
+    bubble.className = "msg-bubble";
+
+    if (msg.role === "user") {
+      bubble.textContent = msg.content;
+    } else if (msg.isError) {
+      bubble.textContent = msg.content;
+    } else {
+      const { html, codeBlocks } = renderMarkdown(msg.content);
+      bubble.innerHTML = html;
+      bubble.querySelectorAll(".code-copy-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const idx = Number(btn.dataset.copyIdx);
+          try {
+            await navigator.clipboard.writeText(codeBlocks[idx].code);
+            btn.textContent = "Скопировано!";
+            setTimeout(() => (btn.textContent = "Копировать"), 1500);
+          } catch {
+            showToast("Не удалось скопировать код");
+          }
+        });
+      });
+    }
+
+    wrap.appendChild(bubble);
+
+    if (msg.role === "assistant" && !msg.isError) {
+      const meta = document.createElement("div");
+      meta.className = "msg-meta";
+
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "msg-copy-btn";
+      copyBtn.textContent = "Копировать ответ";
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(msg.content);
+          showToast("Ответ скопирован");
+        } catch {
+          showToast("Не удалось скопировать");
+        }
+      });
+      meta.appendChild(copyBtn);
+
+      if (msg.telegramSent === true) {
+        const badge = document.createElement("span");
+        badge.className = "tg-badge";
+        badge.textContent = "• Отправлено в Telegram";
+        meta.appendChild(badge);
+      } else if (msg.telegramSent === false) {
+        const badge = document.createElement("span");
+        badge.className = "tg-badge warn";
+        badge.title = msg.telegramError || "Telegram не настроен";
+        badge.textContent = "• Не отправлено в Telegram";
+        meta.appendChild(badge);
+      }
+
+      wrap.appendChild(meta);
+    }
+
+    row.appendChild(wrap);
+    return row;
+  }
+
+  function renderMessages() {
+    const conv = getActiveConversation();
+    currentChatTitle.textContent = conv.title;
+    messagesList.innerHTML = "";
+
+    if (conv.messages.length === 0) {
+      welcomeScreen.hidden = false;
+    } else {
+      welcomeScreen.hidden = true;
+      for (const msg of conv.messages) {
+        messagesList.appendChild(createMessageElement(msg));
+      }
+    }
+    scrollToBottom();
+  }
+
+  function renderAll() {
+    renderSidebar();
+    renderMessages();
+  }
+
+  function scrollToBottom() {
+    messagesContainer.scrollTop = messagesContainer.scrollHeight;
+  }
+
+  function addTypingIndicator() {
+    const row = document.createElement("div");
+    row.className = "msg-row assistant";
+    row.id = "typingIndicator";
+    row.innerHTML = `
+      <div class="msg-avatar">✦</div>
+      <div class="msg-bubble">
+        <div class="typing-dots"><span></span><span></span><span></span></div>
+      </div>
+    `;
+    messagesList.appendChild(row);
+    scrollToBottom();
+  }
+
+  function removeTypingIndicator() {
+    const el = document.getElementById("typingIndicator");
+    if (el) el.remove();
+  }
+
+  async function sendMessage(text) {
+    const trimmed = text.trim();
+    if (!trimmed || isSending) return;
+
+    const conv = getActiveConversation();
+    const historyToSend = conv.messages
+      .filter((m) => !m.isError)
+      .map((m) => ({ role: m.role, content: m.content }));
+
+    if (conv.messages.length === 0) {
+      conv.title = trimmed.slice(0, 38) + (trimmed.length > 38 ? "…" : "");
+    }
+
+    conv.messages.push({ role: "user", content: trimmed });
+    saveConversations();
+
+    messageInput.value = "";
+    autoResizeTextarea();
+    updateSendState();
+    renderAll();
+
+    isSending = true;
+    updateSendState();
+    addTypingIndicator();
+
+    try {
+      const resp = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: conv.id,
+          user_name: userNameInput.value.trim() || "Гость",
+          message: trimmed,
+          history: historyToSend,
+        }),
+      });
+
+      const data = await resp.json();
+      removeTypingIndicator();
+
+      if (!resp.ok) {
+        conv.messages.push({
+          role: "assistant",
+          content: data.error || "Произошла ошибка при получении ответа.",
+          isError: true,
+        });
+      } else {
+        conv.messages.push({
+          role: "assistant",
+          content: data.answer,
+          telegramSent: Boolean(data.telegram_sent),
+          telegramError: data.telegram_error || null,
+        });
+      }
+    } catch (err) {
+      removeTypingIndicator();
+      conv.messages.push({
+        role: "assistant",
+        content: "Не удалось связаться с сервером. Убедитесь, что app.py запущен.",
+        isError: true,
+      });
+    } finally {
+      isSending = false;
+      saveConversations();
+      renderAll();
+      updateSendState();
+      messageInput.focus();
+    }
+  }
+
+  function autoResizeTextarea() {
+    messageInput.style.height = "auto";
+    messageInput.style.height = Math.min(messageInput.scrollHeight, 180) + "px";
+  }
+
+  function updateSendState() {
+    sendBtn.disabled = isSending || messageInput.value.trim().length === 0;
+  }
+
+  async function refreshHealth() {
+    try {
+      const resp = await fetch("/api/health");
+      const data = await resp.json();
+      modelBadge.textContent = data.model || "Gemini";
+
+      if (data.gemini_configured) {
+        geminiStatus.textContent = "подключён";
+        geminiStatus.className = "status-pill ok";
+      } else {
+        geminiStatus.textContent = "нужен ключ";
+        geminiStatus.className = "status-pill warn";
+      }
+
+      if (data.telegram_configured) {
+        tgStatus.textContent = "активен";
+        tgStatus.className = "status-pill ok";
+      } else {
+        tgStatus.textContent = "не настроен";
+        tgStatus.className = "status-pill warn";
+      }
+
+      const missing = [];
+      if (!data.gemini_configured) missing.push("<code>GEMINI_API_KEY</code>");
+      if (!data.telegram_bot_configured) missing.push("<code>TELEGRAM_BOT_TOKEN</code>");
+      if (!data.telegram_chat_configured) missing.push("<code>TELEGRAM_CHAT_ID</code>");
+
+      if (missing.length > 0) {
+        setupBanner.innerHTML =
+          `⚙️ Осталось заполнить в файле <code>.env</code>: ${missing.join(", ")} — и чат заработает в полную силу.`;
+        setupBanner.hidden = false;
+      } else {
+        setupBanner.hidden = true;
+      }
+    } catch {
+      geminiStatus.textContent = "офлайн";
+      geminiStatus.className = "status-pill warn";
+    }
+  }
+
+  function closeMobileSidebar() {
+    sidebar.classList.remove("open");
+    sidebarOverlay.hidden = true;
+  }
+
+  menuBtn.addEventListener("click", () => {
+    sidebar.classList.add("open");
+    sidebarOverlay.hidden = false;
+  });
+
+  sidebarOverlay.addEventListener("click", closeMobileSidebar);
+
+  newChatBtn.addEventListener("click", () => {
+    const conv = createConversation();
+    activeId = conv.id;
+    closeMobileSidebar();
+    renderAll();
+    messageInput.focus();
+  });
+
+  clearChatBtn.addEventListener("click", () => {
+    const conv = getActiveConversation();
+    conv.messages = [];
+    conv.title = "Новый чат";
+    saveConversations();
+    renderAll();
+  });
+
+  document.querySelectorAll(".starter-card").forEach((card) => {
+    card.addEventListener("click", () => {
+      const prompt = card.dataset.prompt;
+      if (prompt) sendMessage(prompt);
+    });
+  });
+
+  messageInput.addEventListener("input", () => {
+    autoResizeTextarea();
+    updateSendState();
+  });
+
+  messageInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      if (!sendBtn.disabled) {
+        sendMessage(messageInput.value);
+      }
+    }
+  });
+
+  chatForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    sendMessage(messageInput.value);
+  });
+
+  testTgBtn.addEventListener("click", async () => {
+    testTgBtn.disabled = true;
+    testTgBtn.textContent = "Отправка…";
+    try {
+      const resp = await fetch("/api/test-telegram", { method: "POST" });
+      const data = await resp.json();
+      if (resp.ok && data.ok) {
+        showToast("✅ Тестовое сообщение отправлено в Telegram!");
+      } else {
+        showToast("⚠️ " + (data.error || "Ошибка Telegram"));
+      }
+    } catch {
+      showToast("⚠️ Сервер недоступен");
+    } finally {
+      testTgBtn.disabled = false;
+      testTgBtn.textContent = "Проверить Telegram";
+      refreshHealth();
+    }
+  });
+
+  renderAll();
+  refreshHealth();
+})();

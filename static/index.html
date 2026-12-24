@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>gemigde.ai</title>
+  <link rel="icon" type="image/png" href="/static/avatar.png" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Мобильный оверлей для боковой панели -->
+    <div id="sidebarOverlay" class="sidebar-overlay" hidden></div>
+
+    <!-- Боковая панель -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">✦</div>
+          <div>
+            <div class="brand-title">gemigde.ai</div>
+            <div class="brand-sub" id="modelBadge">Gemini</div>
+          </div>
+        </div>
+
+        <button id="newChatBtn" class="btn-new-chat" type="button">
+          <span>＋</span> Новый чат
+        </button>
+
+        <div class="user-box">
+          <label for="userNameInput" class="field-label">Ваше имя (необязательно)</label>
+          <input
+            id="userNameInput"
+            class="text-input"
+            type="text"
+            maxlength="48"
+            placeholder="Например: Алексей"
+            autocomplete="off"
+          />
+        </div>
+      </div>
+
+      <div class="sidebar-history-wrap">
+        <div class="history-header">История чатов</div>
+        <div id="chatList" class="chat-list"></div>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="status-card">
+          <div class="status-row">
+            <span>ИИ (Gemini)</span>
+            <span id="geminiStatus" class="status-pill pending">проверка…</span>
+          </div>
+          <div class="status-row">
+            <span>Telegram-бот</span>
+            <span id="tgStatus" class="status-pill pending">проверка…</span>
+          </div>
+          <button id="testTgBtn" class="btn-secondary" type="button">
+            Проверить Telegram
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Основная область чата -->
+    <main class="main-area">
+      <header class="topbar">
+        <button id="menuBtn" class="icon-btn mobile-only" type="button" aria-label="Меню">
+          ☰
+        </button>
+        <div class="topbar-title" id="currentChatTitle">Новый чат</div>
+        <button id="clearChatBtn" class="icon-btn" type="button" title="Очистить текущий чат">
+          🗑
+        </button>
+      </header>
+
+      <div id="setupBanner" class="setup-banner" hidden></div>
+
+      <section id="messagesContainer" class="messages-container" aria-live="polite">
+        <div id="welcomeScreen" class="welcome-screen">
+          <div class="welcome-logo">✦</div>
+          <h1>gemigde.ai — чем я могу помочь?</h1>
+          <p>Задайте любой вопрос — ИИ ответит прямо здесь, а копия диалога автоматически отправится в Telegram-бота.</p>
+          <div class="starter-grid">
+            <button class="starter-card" type="button" data-prompt="Объясни простыми словами, как работает искусственный интеллект.">
+              <strong>Как работает ИИ?</strong>
+              <span>Объяснение простыми словами</span>
+            </button>
+            <button class="starter-card" type="button" data-prompt="Придумай 5 интересных идей для небольшого онлайн-проекта.">
+              <strong>Идеи для проекта</strong>
+              <span>5 практичных вариантов</span>
+            </button>
+            <button class="starter-card" type="button" data-prompt="Составь краткий план изучения Python с нуля за 30 дней.">
+              <strong>План изучения Python</strong>
+              <span>Пошагово на 30 дней</span>
+            </button>
+            <button class="starter-card" type="button" data-prompt="Напиши вежливое и короткое приветственное сообщение для клиентов.">
+              <strong>Текст для клиентов</strong>
+              <span>Вежливое приветствие</span>
+            </button>
+          </div>
+        </div>
+        <div id="messagesList" class="messages-list"></div>
+      </section>
+
+      <footer class="composer-wrap">
+        <form id="chatForm" class="composer">
+          <textarea
+            id="messageInput"
+            rows="1"
+            placeholder="Напишите ваш вопрос… (Enter — отправить, Shift+Enter — новая строка)"
+            maxlength="8000"
+          ></textarea>
+          <button id="sendBtn" class="send-btn" type="submit" aria-label="Отправить" disabled>
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="22" y1="2" x2="11" y2="13"></line>
+              <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+            </svg>
+          </button>
+        </form>
+        <div class="composer-note">
+          Ответы генерируются ИИ. Вопросы и ответы пересылаются администратору в Telegram.
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
