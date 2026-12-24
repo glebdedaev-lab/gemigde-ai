@@ -9,13 +9,45 @@
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
-  <!-- Экран входа через Google -->
+  <!-- Экран регистрации / входа -->
   <div id="authGate" class="auth-gate" hidden>
     <div class="auth-card">
       <div class="welcome-logo">✦</div>
       <h2>Добро пожаловать в gemigde.ai</h2>
-      <p>Войдите через аккаунт Google, чтобы начать общение с ИИ.</p>
-      <div id="googleSignInBtn" class="google-btn-slot"></div>
+      <p>Укажите имя и почту, чтобы начать общение с ИИ.</p>
+
+      <form id="registerForm" class="auth-form">
+        <div class="auth-field">
+          <label for="regNameInput">Ваше имя</label>
+          <input
+            id="regNameInput"
+            class="auth-input"
+            type="text"
+            maxlength="64"
+            placeholder="Например: Алексей"
+            autocomplete="name"
+            required
+          />
+        </div>
+        <div class="auth-field">
+          <label for="regEmailInput">Email</label>
+          <input
+            id="regEmailInput"
+            class="auth-input"
+            type="email"
+            maxlength="120"
+            placeholder="name@gmail.com"
+            autocomplete="email"
+            required
+          />
+        </div>
+        <button id="regSubmitBtn" class="auth-submit-btn" type="submit">
+          Продолжить
+        </button>
+      </form>
+
+      <div id="googleDivider" class="auth-divider" hidden><span>или</span></div>
+      <div id="googleSignInBtn" class="google-btn-slot" hidden></div>
       <div id="authError" class="auth-error" hidden></div>
     </div>
   </div>

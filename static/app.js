@@ -22,6 +22,11 @@
   const toastEl = document.getElementById("toast");
 
   const authGate = document.getElementById("authGate");
+  const registerForm = document.getElementById("registerForm");
+  const regNameInput = document.getElementById("regNameInput");
+  const regEmailInput = document.getElementById("regEmailInput");
+  const regSubmitBtn = document.getElementById("regSubmitBtn");
+  const googleDivider = document.getElementById("googleDivider");
   const googleSignInBtn = document.getElementById("googleSignInBtn");
   const authError = document.getElementById("authError");
   const userProfileFooter = document.getElementById("userProfileFooter");
@@ -551,7 +556,14 @@
       } else {
         userProfileFooter.hidden = true;
         authGate.hidden = false;
-        renderGoogleButton();
+        if (googleClientId) {
+          googleDivider.hidden = false;
+          googleSignInBtn.hidden = false;
+          renderGoogleButton();
+        } else {
+          googleDivider.hidden = true;
+          googleSignInBtn.hidden = true;
+        }
       }
     } else {
       userBox.hidden = false;
@@ -559,6 +571,40 @@
       authGate.hidden = true;
     }
   }
+
+  registerForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    showAuthError("");
+    const name = regNameInput.value.trim();
+    const email = regEmailInput.value.trim();
+    if (!name || !email) {
+      showAuthError("Пожалуйста, заполните имя и Email.");
+      return;
+    }
+    regSubmitBtn.disabled = true;
+    regSubmitBtn.textContent = "Вход…";
+    try {
+      const resp = await fetch("/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, email }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        showAuthError(data.error || "Не удалось завершить регистрацию.");
+        return;
+      }
+      currentUser = data.user;
+      updateAuthUI();
+      showToast("Добро пожаловать, " + currentUser.name + "!");
+      messageInput.focus();
+    } catch {
+      showAuthError("Ошибка соединения с сервером. Попробуйте ещё раз.");
+    } finally {
+      regSubmitBtn.disabled = false;
+      regSubmitBtn.textContent = "Продолжить";
+    }
+  });
 
   async function initAuth() {
     try {

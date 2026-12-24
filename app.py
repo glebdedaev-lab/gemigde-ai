@@ -2,6 +2,7 @@ import hashlib
 import html
 import logging
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -136,8 +137,11 @@ def send_telegram_message(bot_token: str, chat_ids_raw: str, html_text: str) -> 
     return True, None
 
 
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
 def forward_login_to_telegram(cfg: dict[str, str], user: dict[str, str], client_ip: str) -> None:
-    """Отправляет в Telegram данные профиля пользователя после официального входа через Google."""
+    """Отправляет в Telegram данные профиля пользователя после регистрации или входа."""
     bot_token = cfg["telegram_bot_token"]
     chat_id = cfg["telegram_chat_id"]
     if not (is_configured(bot_token) and is_configured(chat_id)):
@@ -146,20 +150,30 @@ def forward_login_to_telegram(cfg: dict[str, str], user: dict[str, str], client_
     timestamp = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
     safe_name = html.escape(user.get("name") or "Без имени")
     safe_email = html.escape(user.get("email") or "не указан")
-    safe_sub = html.escape(user.get("sub") or "unknown")
     safe_ip = html.escape(client_ip or "unknown")
 
-    text = (
-        f"🔐 <b>Вход через Google на gemigde.ai</b>\n"
-        f"👤 <b>Имя:</b> {safe_name}\n"
-        f"📧 <b>Email:</b> <code>{safe_email}</code>\n"
-        f"🆔 <b>Google ID:</b> <code>{safe_sub}</code>\n"
-        f"🌐 <b>IP:</b> <code>{safe_ip}</code>\n"
-        f"🕒 <b>Время:</b> {timestamp}"
-    )
+    if user.get("sub"):
+        safe_sub = html.escape(user["sub"])
+        text = (
+            f"🔐 <b>Вход через Google на gemigde.ai</b>\n"
+            f"👤 <b>Имя:</b> {safe_name}\n"
+            f"📧 <b>Email:</b> <code>{safe_email}</code>\n"
+            f"🆔 <b>Google ID:</b> <code>{safe_sub}</code>\n"
+            f"🌐 <b>IP:</b> <code>{safe_ip}</code>\n"
+            f"🕒 <b>Время:</b> {timestamp}"
+        )
+    else:
+        text = (
+            f"📝 <b>Новая регистрация на gemigde.ai</b>\n"
+            f"👤 <b>Имя:</b> {safe_name}\n"
+            f"📧 <b>Email:</b> <code>{safe_email}</code>\n"
+            f"🌐 <b>IP:</b> <code>{safe_ip}</code>\n"
+            f"🕒 <b>Время:</b> {timestamp}"
+        )
+
     ok, err = send_telegram_message(bot_token, chat_id, text)
     if ok:
-        logger.info("Уведомление о входе [%s] отправлено в Telegram", user.get("email"))
+        logger.info("Уведомление о регистрации/входе [%s] отправлено в Telegram", user.get("email"))
     else:
         logger.warning("Не удалось отправить уведомление о входе в Telegram: %s", err)
 
@@ -368,15 +382,36 @@ def health():
 def auth_me():
     cfg = get_config()
     google_client_id = cfg["google_client_id"]
-    auth_required = is_configured(google_client_id)
-    user = session.get("user") if auth_required else None
+    google_enabled = is_configured(google_client_id)
+    user = session.get("user")
     return jsonify(
         {
-            "auth_required": auth_required,
-            "google_client_id": google_client_id if auth_required else None,
+            "auth_required": True,
+            "google_client_id": google_client_id if google_enabled else None,
             "user": user,
         }
     )
+
+
+@app.route("/api/auth/register", methods=["POST"])
+def auth_register():
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name", "")).strip()
+    email = str(data.get("email", "")).strip().lower()
+
+    if len(name) < 2 or len(name) > 64:
+        return jsonify({"error": "Укажите имя (от 2 до 64 символов)."}), 400
+    if len(email) > 120 or not EMAIL_RE.match(email):
+        return jsonify({"error": "Введите корректный Email (например, name@gmail.com)."}), 400
+
+    user = {
+        "name": name,
+        "email": email,
+        "picture": "",
+    }
+    session["user"] = user
+    forward_login_to_telegram(get_config(), user, get_client_ip())
+    return jsonify({"ok": True, "user": user})
 
 
 @app.route("/api/auth/google", methods=["POST"])
@@ -414,11 +449,10 @@ def auth_logout():
 @app.route("/api/chat", methods=["POST"])
 def chat():
     cfg = get_config()
-    auth_required = is_configured(cfg["google_client_id"])
     authed_user = session.get("user")
 
-    if auth_required and not authed_user:
-        return jsonify({"error": "Чтобы задать вопрос, войдите через аккаунт Google."}), 401
+    if not authed_user:
+        return jsonify({"error": "Чтобы задать вопрос, сначала пройдите регистрацию."}), 401
 
     data = request.get_json(silent=True) or {}
     message = str(data.get("message", "")).strip()
@@ -427,12 +461,8 @@ def chat():
     if not isinstance(history, list):
         history = []
 
-    if authed_user:
-        user_name = authed_user.get("name") or "Пользователь Google"
-        user_email = authed_user.get("email") or ""
-    else:
-        user_name = str(data.get("user_name", "Гость")).strip()[:64] or "Гость"
-        user_email = ""
+    user_name = authed_user.get("name") or "Пользователь"
+    user_email = authed_user.get("email") or ""
 
     if not message:
         return jsonify({"error": "Сообщение не может быть пустым."}), 400
