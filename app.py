@@ -390,6 +390,92 @@ def index():
     return send_from_directory(app.static_folder, "index.html")
 
 
+def get_telegram_webhook_secret(bot_token: str) -> str:
+    """Стабильный секретный токен для проверки заголовка X-Telegram-Bot-Api-Secret-Token."""
+    return hashlib.sha256(f"gemigde-tg-webhook:{bot_token}".encode("utf-8")).hexdigest()[:40]
+
+
+def get_allowed_chat_ids(chat_ids_raw: str) -> set[str]:
+    return {cid.strip() for cid in chat_ids_raw.split(",") if cid.strip()}
+
+
+def format_users_report(limit: int = 20) -> str:
+    limit = max(1, min(limit, 100))
+    with closing(sqlite3.connect(DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        total = conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()["cnt"]
+        rows = conn.execute(
+            "SELECT id, name, email, created_at FROM users ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+
+    if total == 0:
+        return "👥 <b>Пользователи gemigde.ai</b>\n\nПока никто не зарегистрировался."
+
+    lines = [f"👥 <b>Пользователи gemigde.ai</b> (всего: {total})\n"]
+    for idx, row in enumerate(rows, start=1):
+        safe_name = html.escape(row["name"] or "Без имени")
+        safe_email = html.escape(row["email"] or "")
+        created = html.escape((row["created_at"] or "").replace("T", " "))
+        lines.append(f"{idx}. <b>{safe_name}</b> — <code>{safe_email}</code>\n    🕒 {created}")
+
+    if total > len(rows):
+        lines.append(f"\n<i>Показаны последние {len(rows)} из {total}. Напишите /users {min(total, 100)}, чтобы увидеть больше.</i>")
+
+    return "\n".join(lines)
+
+
+def handle_telegram_command(cfg: dict[str, str], chat_id: str, text: str) -> None:
+    bot_token = cfg["telegram_bot_token"]
+    allowed = get_allowed_chat_ids(cfg["telegram_chat_id"])
+    if chat_id not in allowed:
+        send_telegram_message(bot_token, chat_id, "⛔ Доступ разрешён только администратору gemigde.ai.")
+        return
+
+    parts = text.strip().split()
+    if not parts:
+        return
+    cmd = parts[0].split("@")[0].lower()
+
+    if cmd == "/users":
+        limit = 20
+        if len(parts) > 1 and parts[1].isdigit():
+            limit = int(parts[1])
+        send_telegram_message(bot_token, chat_id, format_users_report(limit))
+    elif cmd in ("/start", "/help"):
+        send_telegram_message(
+            bot_token,
+            chat_id,
+            "👋 <b>Gemigde.shp</b> подключён к <b>gemigde.ai</b>.\n\n"
+            "Доступные команды:\n"
+            "• /users — список зарегистрированных пользователей\n"
+            "• /start — показать это сообщение",
+        )
+
+
+@app.route("/api/telegram-webhook", methods=["POST"])
+def telegram_webhook():
+    cfg = get_config()
+    bot_token = cfg["telegram_bot_token"]
+    if not is_configured(bot_token):
+        return jsonify({"ok": False}), 503
+
+    expected_secret = get_telegram_webhook_secret(bot_token)
+    received_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if received_secret != expected_secret:
+        return jsonify({"ok": False}), 403
+
+    update = request.get_json(silent=True) or {}
+    msg = update.get("message") or update.get("edited_message") or {}
+    text = str(msg.get("text", "")).strip()
+    chat_id = str(msg.get("chat", {}).get("id", "")).strip()
+
+    if chat_id and text.startswith("/"):
+        handle_telegram_command(cfg, chat_id, text)
+
+    return jsonify({"ok": True})
+
+
 @app.route("/api/health", methods=["GET"])
 def health():
     cfg = get_config()
