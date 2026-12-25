@@ -15,6 +15,13 @@ from dotenv import load_dotenv
 from flask import Flask, jsonify, request, send_from_directory, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
+try:
+    import psycopg
+    from psycopg.rows import dict_row
+except ImportError:
+    psycopg = None
+    dict_row = None
+
 BASE_DIR = Path(__file__).resolve().parent
 ENV_PATH = BASE_DIR / ".env"
 DB_PATH = BASE_DIR / "users.db"
@@ -63,6 +70,7 @@ def get_config() -> dict[str, str]:
         "telegram_bot_token": os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
         "telegram_chat_id": os.getenv("TELEGRAM_CHAT_ID", "").strip(),
         "google_client_id": os.getenv("GOOGLE_CLIENT_ID", "").strip(),
+        "database_url": os.getenv("DATABASE_URL", "").strip(),
         "host": os.getenv("HOST", "127.0.0.1").strip() or "127.0.0.1",
         "port": os.getenv("PORT", "8000").strip() or "8000",
     }
@@ -150,9 +158,46 @@ def send_telegram_message(bot_token: str, chat_ids_raw: str, html_text: str) -> 
 
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_DB_READY_URL: str | None = None
+
+
+class DuplicateEmailError(Exception):
+    pass
+
+
+def get_postgres_url() -> str | None:
+    raw = os.getenv("DATABASE_URL", "").strip()
+    if not raw or not is_configured(raw):
+        return None
+    if raw.startswith("postgres://"):
+        raw = "postgresql://" + raw[len("postgres://") :]
+    return raw
 
 
 def init_db() -> None:
+    global _DB_READY_URL
+    pg_url = get_postgres_url()
+    if pg_url:
+        if psycopg is None:
+            raise RuntimeError("Пакет psycopg не установлен, невозможно подключиться к PostgreSQL.")
+        with psycopg.connect(pg_url, connect_timeout=10) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS users (
+                        id SERIAL PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        email TEXT NOT NULL UNIQUE,
+                        password_hash TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    )
+                    """
+                )
+            conn.commit()
+        _DB_READY_URL = pg_url
+        logger.info("Подключена постоянная база PostgreSQL")
+        return
+
     with closing(sqlite3.connect(DB_PATH)) as conn:
         conn.execute(
             """
@@ -166,9 +211,97 @@ def init_db() -> None:
             """
         )
         conn.commit()
+    _DB_READY_URL = str(DB_PATH)
 
 
-init_db()
+def ensure_db_ready() -> None:
+    target = get_postgres_url() or str(DB_PATH)
+    if _DB_READY_URL != target:
+        init_db()
+
+
+def db_create_user(name: str, email: str, password_hash: str, created_at: str) -> None:
+    ensure_db_ready()
+    pg_url = get_postgres_url()
+    if pg_url:
+        try:
+            with psycopg.connect(pg_url, connect_timeout=10) as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "INSERT INTO users (name, email, password_hash, created_at) VALUES (%s, %s, %s, %s)",
+                        (name, email, password_hash, created_at),
+                    )
+                conn.commit()
+        except psycopg.errors.UniqueViolation as exc:
+            raise DuplicateEmailError from exc
+        return
+
+    try:
+        with closing(sqlite3.connect(DB_PATH)) as conn:
+            conn.execute(
+                "INSERT INTO users (name, email, password_hash, created_at) VALUES (?, ?, ?, ?)",
+                (name, email, password_hash, created_at),
+            )
+            conn.commit()
+    except sqlite3.IntegrityError as exc:
+        raise DuplicateEmailError from exc
+
+
+def db_get_user_by_email(email: str) -> dict[str, str] | None:
+    ensure_db_ready()
+    pg_url = get_postgres_url()
+    if pg_url:
+        with psycopg.connect(pg_url, connect_timeout=10, row_factory=dict_row) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT name, email, password_hash FROM users WHERE email = %s",
+                    (email,),
+                )
+                row = cur.fetchone()
+        return dict(row) if row else None
+
+    with closing(sqlite3.connect(DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT name, email, password_hash FROM users WHERE email = ?",
+            (email,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def db_list_users(limit: int = 20) -> tuple[int, list[dict[str, Any]]]:
+    ensure_db_ready()
+    limit = max(1, min(limit, 100))
+    pg_url = get_postgres_url()
+    if pg_url:
+        with psycopg.connect(pg_url, connect_timeout=10, row_factory=dict_row) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT COUNT(*) AS cnt FROM users")
+                total = int(cur.fetchone()["cnt"])
+                cur.execute(
+                    "SELECT id, name, email, created_at FROM users ORDER BY id DESC LIMIT %s",
+                    (limit,),
+                )
+                rows = [dict(r) for r in cur.fetchall()]
+        return total, rows
+
+    with closing(sqlite3.connect(DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        total = int(conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()["cnt"])
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, name, email, created_at FROM users ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        ]
+    return total, rows
+
+
+try:
+    init_db()
+except Exception:
+    logger.exception("Не удалось инициализировать БД при старте (повторим при первом запросе)")
 
 
 def forward_login_to_telegram(cfg: dict[str, str], user: dict[str, str], client_ip: str) -> None:
@@ -473,14 +606,7 @@ def get_allowed_chat_ids(chat_ids_raw: str) -> set[str]:
 
 
 def format_users_report(limit: int = 20) -> str:
-    limit = max(1, min(limit, 100))
-    with closing(sqlite3.connect(DB_PATH)) as conn:
-        conn.row_factory = sqlite3.Row
-        total = conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()["cnt"]
-        rows = conn.execute(
-            "SELECT id, name, email, created_at FROM users ORDER BY id DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
+    total, rows = db_list_users(limit)
 
     if total == 0:
         return "👥 <b>Пользователи gemigde.ai</b>\n\nПока никто не зарегистрировался."
@@ -556,6 +682,7 @@ def health():
         {
             "ok": True,
             "model": cfg["gemini_model"],
+            "db": "postgres" if get_postgres_url() else "sqlite",
         }
     )
 
@@ -593,14 +720,12 @@ def auth_register():
     created_at = datetime.now().isoformat(timespec="seconds")
 
     try:
-        with closing(sqlite3.connect(DB_PATH)) as conn:
-            conn.execute(
-                "INSERT INTO users (name, email, password_hash, created_at) VALUES (?, ?, ?, ?)",
-                (name, email, password_hash, created_at),
-            )
-            conn.commit()
-    except sqlite3.IntegrityError:
+        db_create_user(name, email, password_hash, created_at)
+    except DuplicateEmailError:
         return jsonify({"error": "Аккаунт с таким Email уже существует. Перейдите во вкладку «Вход»."}), 409
+    except Exception:
+        logger.exception("Ошибка сохранения пользователя в БД")
+        return jsonify({"error": "Временная ошибка базы данных. Попробуйте ещё раз."}), 500
 
     user = {
         "name": name,
@@ -621,9 +746,11 @@ def auth_login():
     if not email or not password:
         return jsonify({"error": "Введите Email и пароль."}), 400
 
-    with closing(sqlite3.connect(DB_PATH)) as conn:
-        conn.row_factory = sqlite3.Row
-        row = conn.execute("SELECT name, email, password_hash FROM users WHERE email = ?", (email,)).fetchone()
+    try:
+        row = db_get_user_by_email(email)
+    except Exception:
+        logger.exception("Ошибка чтения пользователя из БД")
+        return jsonify({"error": "Временная ошибка базы данных. Попробуйте ещё раз."}), 500
 
     if not row or not check_password_hash(row["password_hash"], password):
         return jsonify({"error": "Неверный Email или пароль."}), 401
