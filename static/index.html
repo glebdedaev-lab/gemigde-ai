@@ -1,19 +1,45 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="ru" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>gemigde.ai</title>
   <link rel="icon" type="image/png" href="/static/avatar.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/style.css" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("gemigde_theme_v1");
+        if (saved === "light" || saved === "dark") {
+          document.documentElement.setAttribute("data-theme", saved);
+        }
+      } catch (e) {}
+    })();
+  </script>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
+  <!-- Живой градиентный фон для эффекта матового стекла -->
+  <div class="ambient-bg" aria-hidden="true">
+    <div class="ambient-orb orb-1"></div>
+    <div class="ambient-orb orb-2"></div>
+    <div class="ambient-orb orb-3"></div>
+    <div class="ambient-grid"></div>
+  </div>
+
   <!-- Экран регистрации / входа -->
   <div id="authGate" class="auth-gate" hidden>
-    <div class="auth-card">
+    <div class="auth-card glass-panel">
+      <div class="auth-top-actions">
+        <button id="authThemeBtn" class="icon-btn glass-btn theme-toggle-btn" type="button" title="Переключить тему" aria-label="Переключить тему">
+          <span class="theme-icon">☀️</span>
+        </button>
+      </div>
       <div class="welcome-logo">✦</div>
-      <h2>Добро пожаловать в gemigde.ai</h2>
+      <h2>Добро пожаловать в <span class="gradient-text">gemigde.ai</span></h2>
       <p id="authSubtitle">Создайте аккаунт gemigde.ai, чтобы начать общение с ИИ.</p>
 
       <div class="auth-tabs" role="tablist">
@@ -75,21 +101,21 @@
     <div id="sidebarOverlay" class="sidebar-overlay" hidden></div>
 
     <!-- Боковая панель -->
-    <aside id="sidebar" class="sidebar">
+    <aside id="sidebar" class="sidebar glass-panel">
       <div class="sidebar-top">
         <div class="brand">
           <div class="brand-icon" aria-hidden="true">✦</div>
-          <div>
+          <div class="brand-meta">
             <div class="brand-title">gemigde.ai</div>
-            <div class="brand-sub" id="modelBadge">Gemini</div>
+            <div class="brand-sub"><span class="live-dot"></span><span id="modelBadge">Gemini</span></div>
           </div>
         </div>
 
         <button id="newChatBtn" class="btn-new-chat" type="button">
-          <span>＋</span> Новый чат
+          <span class="plus-icon">＋</span> Новый чат
         </button>
 
-        <div id="userBox" class="user-box">
+        <div id="userBox" class="user-box" hidden>
           <label for="userNameInput" class="field-label">Ваше имя (необязательно)</label>
           <input
             id="userNameInput"
@@ -110,6 +136,7 @@
       <div id="userProfileFooter" class="sidebar-footer" hidden>
         <div class="profile-card">
           <img id="profileAvatar" class="profile-avatar" src="" alt="" hidden />
+          <div id="profileInitials" class="profile-initials" aria-hidden="true"></div>
           <div class="profile-info">
             <div id="profileName" class="profile-name"></div>
             <div id="profileEmail" class="profile-email"></div>
@@ -121,39 +148,66 @@
 
     <!-- Основная область чата -->
     <main class="main-area">
-      <header class="topbar">
-        <button id="menuBtn" class="icon-btn mobile-only" type="button" aria-label="Меню">
-          ☰
-        </button>
-        <div class="topbar-title" id="currentChatTitle">Новый чат</div>
-        <button id="clearChatBtn" class="icon-btn" type="button" title="Очистить текущий чат">
-          🗑
-        </button>
+      <header class="topbar glass-bar">
+        <div class="topbar-left">
+          <button id="menuBtn" class="icon-btn glass-btn mobile-only" type="button" aria-label="Меню">
+            ☰
+          </button>
+          <div class="topbar-title" id="currentChatTitle">Новый чат</div>
+        </div>
+        <div class="topbar-actions">
+          <button id="themeToggleBtn" class="theme-pill glass-btn theme-toggle-btn" type="button" title="Переключить тему" aria-label="Переключить тему">
+            <span class="theme-icon">☀️</span>
+            <span class="theme-label">Светлая</span>
+          </button>
+          <button id="clearChatBtn" class="icon-btn glass-btn" type="button" title="Очистить текущий чат" aria-label="Очистить текущий чат">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="3 6 5 6 21 6"></polyline>
+              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+              <path d="M10 11v6"></path>
+              <path d="M14 11v6"></path>
+            </svg>
+          </button>
+        </div>
       </header>
 
       <div id="setupBanner" class="setup-banner" hidden></div>
 
       <section id="messagesContainer" class="messages-container" aria-live="polite">
         <div id="welcomeScreen" class="welcome-screen">
-          <div class="welcome-logo">✦</div>
-          <h1>gemigde.ai — чем я могу помочь?</h1>
-          <p>Задайте любой вопрос — ИИ ответит прямо здесь.</p>
+          <div class="welcome-logo-ring">
+            <div class="welcome-logo">✦</div>
+          </div>
+          <h1><span class="gradient-text">gemigde.ai</span> — чем я могу помочь?</h1>
+          <p>Задайте любой вопрос — получите быстрый и понятный ответ от искусственного интеллекта.</p>
           <div class="starter-grid">
-            <button class="starter-card" type="button" data-prompt="Объясни простыми словами, как работает искусственный интеллект.">
-              <strong>Как работает ИИ?</strong>
-              <span>Объяснение простыми словами</span>
+            <button class="starter-card glass-card" type="button" data-prompt="Объясни простыми словами, как работает искусственный интеллект.">
+              <div class="starter-icon">✨</div>
+              <div class="starter-body">
+                <strong>Как работает ИИ?</strong>
+                <span>Объяснение простыми словами</span>
+              </div>
             </button>
-            <button class="starter-card" type="button" data-prompt="Придумай 5 интересных идей для небольшого онлайн-проекта.">
-              <strong>Идеи для проекта</strong>
-              <span>5 практичных вариантов</span>
+            <button class="starter-card glass-card" type="button" data-prompt="Придумай 5 интересных идей для небольшого онлайн-проекта.">
+              <div class="starter-icon">🚀</div>
+              <div class="starter-body">
+                <strong>Идеи для проекта</strong>
+                <span>5 практичных вариантов</span>
+              </div>
             </button>
-            <button class="starter-card" type="button" data-prompt="Составь краткий план изучения Python с нуля за 30 дней.">
-              <strong>План изучения Python</strong>
-              <span>Пошагово на 30 дней</span>
+            <button class="starter-card glass-card" type="button" data-prompt="Составь краткий план изучения Python с нуля за 30 дней.">
+              <div class="starter-icon">💻</div>
+              <div class="starter-body">
+                <strong>План изучения Python</strong>
+                <span>Пошагово на 30 дней</span>
+              </div>
             </button>
-            <button class="starter-card" type="button" data-prompt="Напиши вежливое и короткое приветственное сообщение для клиентов.">
-              <strong>Текст для клиентов</strong>
-              <span>Вежливое приветствие</span>
+            <button class="starter-card glass-card" type="button" data-prompt="Напиши вежливое и короткое приветственное сообщение для клиентов.">
+              <div class="starter-icon">💬</div>
+              <div class="starter-body">
+                <strong>Текст для клиентов</strong>
+                <span>Вежливое приветствие</span>
+              </div>
             </button>
           </div>
         </div>
@@ -161,7 +215,7 @@
       </section>
 
       <footer class="composer-wrap">
-        <form id="chatForm" class="composer">
+        <form id="chatForm" class="composer glass-composer">
           <textarea
             id="messageInput"
             rows="1"
@@ -169,7 +223,7 @@
             maxlength="8000"
           ></textarea>
           <button id="sendBtn" class="send-btn" type="submit" aria-label="Отправить" disabled>
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <line x1="22" y1="2" x2="11" y2="13"></line>
               <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
             </svg>

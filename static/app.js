@@ -1,6 +1,7 @@
 (() => {
   const STORAGE_KEY = "ai_chat_tg_conversations_v1";
   const USERNAME_KEY = "ai_chat_tg_username_v1";
+  const THEME_KEY = "gemigde_theme_v1";
 
   const sidebar = document.getElementById("sidebar");
   const sidebarOverlay = document.getElementById("sidebarOverlay");
@@ -36,9 +37,11 @@
   const authError = document.getElementById("authError");
   const userProfileFooter = document.getElementById("userProfileFooter");
   const profileAvatar = document.getElementById("profileAvatar");
+  const profileInitials = document.getElementById("profileInitials");
   const profileName = document.getElementById("profileName");
   const profileEmail = document.getElementById("profileEmail");
   const logoutBtn = document.getElementById("logoutBtn");
+  const themeToggleBtns = document.querySelectorAll(".theme-toggle-btn");
 
   let conversations = loadConversations();
   let activeId = conversations[0]?.id || createConversation().id;
@@ -544,6 +547,38 @@
     });
   }
 
+  function applyTheme(theme) {
+    const mode = theme === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", mode);
+    try {
+      localStorage.setItem(THEME_KEY, mode);
+    } catch {}
+    const icon = mode === "dark" ? "☀️" : "🌙";
+    const label = mode === "dark" ? "Светлая" : "Тёмная";
+    themeToggleBtns.forEach((btn) => {
+      const iconEl = btn.querySelector(".theme-icon");
+      const labelEl = btn.querySelector(".theme-label");
+      if (iconEl) iconEl.textContent = icon;
+      if (labelEl) labelEl.textContent = label;
+    });
+  }
+
+  themeToggleBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const current = document.documentElement.getAttribute("data-theme") || "dark";
+      applyTheme(current === "dark" ? "light" : "dark");
+    });
+  });
+
+  function getInitials(name, email) {
+    const src = (name || email || "G").trim();
+    const parts = src.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return (parts[0][0] + parts[1][0]).toUpperCase();
+    }
+    return src.slice(0, 2).toUpperCase();
+  }
+
   function updateAuthUI() {
     if (authRequired) {
       userBox.hidden = true;
@@ -555,8 +590,11 @@
         if (currentUser.picture) {
           profileAvatar.src = currentUser.picture;
           profileAvatar.hidden = false;
+          profileInitials.hidden = true;
         } else {
           profileAvatar.hidden = true;
+          profileInitials.textContent = getInitials(currentUser.name, currentUser.email);
+          profileInitials.hidden = false;
         }
       } else {
         userProfileFooter.hidden = true;
@@ -664,6 +702,7 @@
     showToast("Вы вышли из аккаунта");
   });
 
+  applyTheme(document.documentElement.getAttribute("data-theme") || "dark");
   renderAll();
   refreshHealth();
   initAuth();
