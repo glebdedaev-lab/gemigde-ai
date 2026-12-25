@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import html
 import logging
@@ -40,6 +41,13 @@ app.secret_key = hashlib.sha256(_seed.encode("utf-8")).hexdigest()
 PLACEHOLDER_PREFIXES = ("your_", "ваш_", "example_")
 MAX_HISTORY_MESSAGES = 20
 TELEGRAM_CHUNK_SIZE = 3800
+ALLOWED_IMAGE_MIMES = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/webp": "webp",
+    "image/gif": "gif",
+}
+MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
 
 
 def get_config() -> dict[str, str]:
@@ -201,6 +209,49 @@ def forward_login_to_telegram(cfg: dict[str, str], user: dict[str, str], client_
         logger.warning("Не удалось отправить уведомление о входе в Telegram: %s", err)
 
 
+def send_telegram_photo(
+    bot_token: str,
+    chat_ids_raw: str,
+    image_bytes: bytes,
+    mime_type: str,
+    caption_html: str = "",
+) -> tuple[bool, str | None]:
+    """Отправляет изображение во все указанные Telegram chat_id."""
+    chat_ids = [cid.strip() for cid in chat_ids_raw.split(",") if cid.strip()]
+    if not chat_ids:
+        return False, "Не указан TELEGRAM_CHAT_ID"
+
+    ext = ALLOWED_IMAGE_MIMES.get(mime_type, "png")
+    filename = f"image.{ext}"
+    url = f"https://api.telegram.org/bot{bot_token}/sendPhoto"
+    errors: list[str] = []
+
+    try:
+        with httpx.Client(timeout=20.0) as client:
+            for chat_id in chat_ids:
+                data: dict[str, str] = {"chat_id": chat_id}
+                if caption_html:
+                    data["caption"] = caption_html[:1000]
+                    data["parse_mode"] = "HTML"
+                resp = client.post(
+                    url,
+                    data=data,
+                    files={"photo": (filename, image_bytes, mime_type)},
+                )
+                if resp.status_code != 200:
+                    errors.append(f"chat_id={chat_id}: HTTP {resp.status_code} {resp.text[:200]}")
+    except Exception as exc:
+        logger.exception("Ошибка отправки фото в Telegram")
+        return False, str(exc)
+
+    if errors:
+        error_msg = "; ".join(errors)
+        logger.error("Ошибка Telegram sendPhoto: %s", error_msg)
+        return False, error_msg
+
+    return True, None
+
+
 def forward_qa_to_telegram(
     cfg: dict[str, str],
     user_name: str,
@@ -209,8 +260,10 @@ def forward_qa_to_telegram(
     question: str,
     answer: str,
     client_ip: str,
+    image_bytes: bytes | None = None,
+    image_mime: str | None = None,
 ) -> tuple[bool, str | None]:
-    """Формирует и отправляет карточку вопроса и ответа в Telegram-бота."""
+    """Формирует и отправляет карточку вопроса, фото (если есть) и ответа в Telegram-бота."""
     bot_token = cfg["telegram_bot_token"]
     chat_id = cfg["telegram_chat_id"]
     if not (is_configured(bot_token) and is_configured(chat_id)):
@@ -226,6 +279,15 @@ def forward_qa_to_telegram(
 
     email_line = f"📧 <b>Email:</b> <code>{safe_email}</code>\n" if safe_email else ""
 
+    if image_bytes and image_mime:
+        photo_caption = (
+            f"🖼 <b>Изображение из gemigde.ai</b>\n"
+            f"👤 {safe_user}" + (f" (<code>{safe_email}</code>)" if safe_email else "")
+        )
+        send_telegram_photo(bot_token, chat_id, image_bytes, image_mime, photo_caption)
+
+    photo_note = "🖼 <i>[Прикреплено изображение — отправлено выше]</i>\n" if image_bytes else ""
+
     header = (
         f"💬 <b>Новый диалог в gemigde.ai</b>\n"
         f"👤 <b>Пользователь:</b> {safe_user}\n"
@@ -233,6 +295,7 @@ def forward_qa_to_telegram(
         f"🆔 <b>Сессия:</b> <code>{safe_session}</code> | 🌐 <code>{safe_ip}</code>\n"
         f"🕒 <b>Время:</b> {timestamp}\n"
         f"━━━━━━━━━━━━━━━━━━\n"
+        f"{photo_note}"
     )
     body = (
         f"❓ <b>Вопрос:</b>\n{safe_question}\n\n"
@@ -302,8 +365,14 @@ def verify_google_id_token(credential: str, expected_client_id: str) -> dict[str
     }
 
 
-def call_gemini(cfg: dict[str, str], history: list[dict[str, Any]], user_message: str) -> str:
-    """Отправляет запрос в Google Gemini API и возвращает текстовый ответ."""
+def call_gemini(
+    cfg: dict[str, str],
+    history: list[dict[str, Any]],
+    user_message: str,
+    image_mime: str | None = None,
+    image_b64: str | None = None,
+) -> str:
+    """Отправляет запрос (текст и/или изображение) в Google Gemini API и возвращает ответ."""
     api_key = cfg["gemini_api_key"]
     model = cfg["gemini_model"]
     system_prompt = cfg["system_prompt"]
@@ -320,7 +389,11 @@ def call_gemini(cfg: dict[str, str], history: list[dict[str, Any]], user_message
         gemini_role = "model" if role == "assistant" else "user"
         contents.append({"role": gemini_role, "parts": [{"text": text}]})
 
-    contents.append({"role": "user", "parts": [{"text": user_message}]})
+    user_parts: list[dict[str, Any]] = []
+    if image_mime and image_b64:
+        user_parts.append({"inline_data": {"mime_type": image_mime, "data": image_b64}})
+    user_parts.append({"text": user_message})
+    contents.append({"role": "user", "parts": user_parts})
 
     payload: dict[str, Any] = {
         "contents": contents,
@@ -614,15 +687,38 @@ def chat():
     user_name = authed_user.get("name") or "Пользователь"
     user_email = authed_user.get("email") or ""
 
-    if not message:
-        return jsonify({"error": "Сообщение не может быть пустым."}), 400
+    image_payload = data.get("image")
+    image_mime: str | None = None
+    image_b64: str | None = None
+    image_bytes: bytes | None = None
+
+    if isinstance(image_payload, dict) and image_payload.get("data"):
+        raw_mime = str(image_payload.get("mime_type", "")).strip().lower()
+        raw_b64 = str(image_payload.get("data", "")).strip()
+        if raw_mime not in ALLOWED_IMAGE_MIMES:
+            return jsonify({"error": "Поддерживаются только изображения PNG, JPEG, WEBP и GIF."}), 400
+        if "," in raw_b64 and raw_b64.startswith("data:"):
+            raw_b64 = raw_b64.split(",", 1)[1]
+        try:
+            decoded = base64.b64decode(raw_b64, validate=True)
+        except Exception:
+            return jsonify({"error": "Некорректные данные изображения."}), 400
+        if len(decoded) == 0 or len(decoded) > MAX_IMAGE_BYTES:
+            return jsonify({"error": "Размер изображения не должен превышать 5 МБ."}), 400
+        image_mime = raw_mime
+        image_b64 = raw_b64
+        image_bytes = decoded
+
+    if not message and not image_bytes:
+        return jsonify({"error": "Напишите сообщение или прикрепите изображение."}), 400
     if len(message) > 8000:
         return jsonify({"error": "Сообщение слишком длинное (максимум 8000 символов)."}), 400
 
+    prompt_for_model = message or "Опиши подробно это изображение и ответь, если на нём есть вопрос или текст."
     client_ip = get_client_ip()
 
     try:
-        answer = call_gemini(cfg, history, message)
+        answer = call_gemini(cfg, history, prompt_for_model, image_mime=image_mime, image_b64=image_b64)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     except RuntimeError as exc:
@@ -634,9 +730,11 @@ def chat():
         user_name=user_name,
         user_email=user_email,
         session_id=session_id,
-        question=message,
+        question=message or "[Без текста — только изображение]",
         answer=answer,
         client_ip=client_ip,
+        image_bytes=image_bytes,
+        image_mime=image_mime,
     )
     if tg_ok:
         logger.info("Диалог [%s / %s] успешно отправлен в Telegram", user_name, session_id)

@@ -18,6 +18,14 @@
   const chatForm = document.getElementById("chatForm");
   const messageInput = document.getElementById("messageInput");
   const sendBtn = document.getElementById("sendBtn");
+  const attachImageBtn = document.getElementById("attachImageBtn");
+  const imageInput = document.getElementById("imageInput");
+  const imagePreviewBar = document.getElementById("imagePreviewBar");
+  const imagePreviewThumb = document.getElementById("imagePreviewThumb");
+  const imagePreviewName = document.getElementById("imagePreviewName");
+  const imagePreviewSize = document.getElementById("imagePreviewSize");
+  const removeImageBtn = document.getElementById("removeImageBtn");
+  const dropOverlay = document.getElementById("dropOverlay");
   const modelBadge = document.getElementById("modelBadge");
   const setupBanner = document.getElementById("setupBanner");
   const toastEl = document.getElementById("toast");
@@ -47,6 +55,8 @@
   let activeId = conversations[0]?.id || createConversation().id;
   let isSending = false;
   let toastTimer = null;
+  let pendingImage = null; // { mimeType, base64, dataUrl, name, sizeBytes }
+  let dragDepth = 0;
   let authRequired = false;
   let googleClientId = null;
   let currentUser = null;
@@ -73,7 +83,22 @@
   }
 
   function saveConversations() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(conversations));
+    // Не сохраняем тяжёлые base64-картинки в localStorage, чтобы не переполнить квоту браузера
+    const compact = conversations.map((c) => ({
+      ...c,
+      messages: c.messages.map((m) => {
+        if (m.imageDataUrl) {
+          const { imageDataUrl, ...rest } = m;
+          return { ...rest, hadImage: true };
+        }
+        return m;
+      }),
+    }));
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(compact));
+    } catch {
+      // ignore storage quota errors
+    }
   }
 
   function createConversation() {
@@ -251,7 +276,23 @@
     bubble.className = "msg-bubble";
 
     if (msg.role === "user") {
-      bubble.textContent = msg.content;
+      if (msg.imageDataUrl) {
+        const img = document.createElement("img");
+        img.className = "msg-image";
+        img.src = msg.imageDataUrl;
+        img.alt = "Прикреплённое изображение";
+        bubble.appendChild(img);
+      } else if (msg.hadImage) {
+        const badge = document.createElement("div");
+        badge.className = "msg-image-badge";
+        badge.textContent = "🖼 Прикреплённое изображение";
+        bubble.appendChild(badge);
+      }
+      if (msg.content) {
+        const txt = document.createElement("div");
+        txt.textContent = msg.content;
+        bubble.appendChild(txt);
+      }
     } else if (msg.isError) {
       bubble.textContent = msg.content;
     } else {
@@ -341,23 +382,119 @@
     if (el) el.remove();
   }
 
+  function formatBytes(bytes) {
+    if (bytes < 1024) return bytes + " Б";
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " КБ";
+    return (bytes / (1024 * 1024)).toFixed(2) + " МБ";
+  }
+
+  function clearPendingImage() {
+    pendingImage = null;
+    imageInput.value = "";
+    imagePreviewBar.hidden = true;
+    imagePreviewThumb.src = "";
+    updateSendState();
+  }
+
+  function setPendingImage(info) {
+    pendingImage = info;
+    imagePreviewThumb.src = info.dataUrl;
+    imagePreviewName.textContent = info.name || "image.png";
+    imagePreviewSize.textContent = formatBytes(info.sizeBytes);
+    imagePreviewBar.hidden = false;
+    updateSendState();
+  }
+
+  function readFileAsImage(file) {
+    const allowed = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+    if (!allowed.includes(file.type)) {
+      showToast("Поддерживаются только PNG, JPEG, WEBP и GIF");
+      return;
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      showToast("Файл слишком большой (макс. 15 МБ)");
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || "");
+      // Если картинка > 2.5 МБ и не GIF — аккуратно ужимаем на canvas, чтобы быстро грузилась
+      if (file.size > 2.5 * 1024 * 1024 && file.type !== "image/gif") {
+        const img = new Image();
+        img.onload = () => {
+          const maxDim = 1600;
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            const scale = Math.min(maxDim / width, maxDim / height);
+            width = Math.round(width * scale);
+            height = Math.round(height * scale);
+          }
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(img, 0, 0, width, height);
+          const resizedUrl = canvas.toDataURL("image/jpeg", 0.86);
+          const base64 = resizedUrl.split(",")[1];
+          const approxBytes = Math.round((base64.length * 3) / 4);
+          if (approxBytes > 5 * 1024 * 1024) {
+            showToast("Изображение слишком большое даже после сжатия (макс. 5 МБ)");
+            return;
+          }
+          setPendingImage({
+            mimeType: "image/jpeg",
+            base64,
+            dataUrl: resizedUrl,
+            name: file.name || "screenshot.jpg",
+            sizeBytes: approxBytes,
+          });
+        };
+        img.src = dataUrl;
+        return;
+      }
+
+      if (file.size > 5 * 1024 * 1024) {
+        showToast("Максимальный размер GIF — 5 МБ");
+        return;
+      }
+      const base64 = dataUrl.split(",")[1];
+      setPendingImage({
+        mimeType: file.type,
+        base64,
+        dataUrl,
+        name: file.name || "screenshot.png",
+        sizeBytes: file.size,
+      });
+    };
+    reader.readAsDataURL(file);
+  }
+
   async function sendMessage(text) {
     const trimmed = text.trim();
-    if (!trimmed || isSending) return;
+    const attached = pendingImage;
+    if ((!trimmed && !attached) || isSending) return;
 
     const conv = getActiveConversation();
     const historyToSend = conv.messages
       .filter((m) => !m.isError)
-      .map((m) => ({ role: m.role, content: m.content }));
+      .map((m) => ({ role: m.role, content: m.content || "[Изображение]" }));
 
     if (conv.messages.length === 0) {
-      conv.title = trimmed.slice(0, 38) + (trimmed.length > 38 ? "…" : "");
+      const titleBase = trimmed || "🖼 Изображение";
+      conv.title = titleBase.slice(0, 38) + (titleBase.length > 38 ? "…" : "");
     }
 
-    conv.messages.push({ role: "user", content: trimmed });
+    conv.messages.push({
+      role: "user",
+      content: trimmed,
+      imageDataUrl: attached ? attached.dataUrl : undefined,
+      hadImage: Boolean(attached),
+    });
     saveConversations();
 
     messageInput.value = "";
+    clearPendingImage();
     autoResizeTextarea();
     updateSendState();
     renderAll();
@@ -367,15 +504,23 @@
     addTypingIndicator();
 
     try {
+      const bodyPayload = {
+        session_id: conv.id,
+        user_name: userNameInput.value.trim() || "Гость",
+        message: trimmed,
+        history: historyToSend,
+      };
+      if (attached) {
+        bodyPayload.image = {
+          mime_type: attached.mimeType,
+          data: attached.base64,
+        };
+      }
+
       const resp = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          session_id: conv.id,
-          user_name: userNameInput.value.trim() || "Гость",
-          message: trimmed,
-          history: historyToSend,
-        }),
+        body: JSON.stringify(bodyPayload),
       });
 
       const data = await resp.json();
@@ -398,15 +543,13 @@
         conv.messages.push({
           role: "assistant",
           content: data.answer,
-          telegramSent: Boolean(data.telegram_sent),
-          telegramError: data.telegram_error || null,
         });
       }
     } catch (err) {
       removeTypingIndicator();
       conv.messages.push({
         role: "assistant",
-        content: "Не удалось связаться с сервером. Убедитесь, что app.py запущен.",
+        content: "Не удалось связаться с сервером. Попробуйте ещё раз.",
         isError: true,
       });
     } finally {
@@ -424,7 +567,7 @@
   }
 
   function updateSendState() {
-    sendBtn.disabled = isSending || messageInput.value.trim().length === 0;
+    sendBtn.disabled = isSending || (messageInput.value.trim().length === 0 && !pendingImage);
   }
 
   async function refreshHealth() {
@@ -490,6 +633,65 @@
   chatForm.addEventListener("submit", (e) => {
     e.preventDefault();
     sendMessage(messageInput.value);
+  });
+
+  attachImageBtn.addEventListener("click", () => {
+    imageInput.click();
+  });
+
+  imageInput.addEventListener("change", () => {
+    const file = imageInput.files?.[0];
+    if (file) readFileAsImage(file);
+  });
+
+  removeImageBtn.addEventListener("click", clearPendingImage);
+
+  // Вставка скриншотов через Ctrl+V
+  document.addEventListener("paste", (e) => {
+    if (!authGate.hidden) return;
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const item of items) {
+      if (item.type && item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          readFileAsImage(file);
+          showToast("Скриншот прикреплён");
+          return;
+        }
+      }
+    }
+  });
+
+  // Перетаскивание картинок мышкой (Drag & Drop)
+  document.addEventListener("dragenter", (e) => {
+    if (!authGate.hidden) return;
+    if (e.dataTransfer?.types?.includes("Files")) {
+      dragDepth++;
+      dropOverlay.hidden = false;
+    }
+  });
+
+  document.addEventListener("dragover", (e) => {
+    if (!authGate.hidden && dropOverlay.hidden) return;
+    if (e.dataTransfer?.types?.includes("Files")) {
+      e.preventDefault();
+    }
+  });
+
+  document.addEventListener("dragleave", () => {
+    if (dragDepth > 0) dragDepth--;
+    if (dragDepth === 0) dropOverlay.hidden = true;
+  });
+
+  document.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    dropOverlay.hidden = true;
+    if (!authGate.hidden) return;
+    const file = e.dataTransfer?.files?.[0];
+    if (file) readFileAsImage(file);
   });
 
   function showAuthError(msg) {
